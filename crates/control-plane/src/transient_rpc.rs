@@ -816,8 +816,17 @@ fn parse_item(value: Value) -> ParsedItem {
     }
 }
 
-fn first_string_param(params: &Value) -> Option<String> {
-    params.as_array()?.first()?.as_str().map(str::to_string)
+/// Reads a method's first RPC parameter, accepting both Bitcoin Core's
+/// positional-array form (`"params": [value, ...]`) and its named-object
+/// form (`"params": {"<param_name>": value, ...}`, supported by Core since
+/// v0.19). `param_name` must be the real Bitcoin Core parameter name for
+/// the method being read (e.g. `"txid"`, `"hexstring"`).
+fn first_string_param(param_name: &str, params: &Value) -> Option<String> {
+    match params {
+        Value::Array(items) => items.first()?.as_str().map(str::to_string),
+        Value::Object(map) => map.get(param_name)?.as_str().map(str::to_string),
+        _ => None,
+    }
 }
 
 fn build_response_object(
@@ -943,7 +952,7 @@ enum Action {
 
 fn plan_action(ctx: &TransientRpcContext, method: &str, params: &Value, now_ms: i64) -> Action {
     if let Some(lookup) = Lookup::single_target(method) {
-        if let Some(txid) = first_string_param(params) {
+        if let Some(txid) = first_string_param("txid", params) {
             if ctx.state.is_masked(&txid, lookup, now_ms) {
                 let (code, message) = lookup.not_found_error();
                 return Action::Synthetic { code, message };
@@ -988,7 +997,7 @@ fn finalize_outcome(
         Post::SendRawTransaction => {
             if outcome.error.is_none() {
                 if let Some(Value::String(txid)) = &outcome.result {
-                    if let Some(raw_hex) = first_string_param(params) {
+                    if let Some(raw_hex) = first_string_param("hexstring", params) {
                         ctx.state
                             .record_if_selected(txid, &raw_hex, now_ms, &ctx.config);
                     }
@@ -1460,6 +1469,35 @@ mod tests {
         assert!(events_again.restored.is_empty());
     }
 
+    #[test]
+    fn restart_resumes_scheduled_and_currently_hidden_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let state = TransientRpcState::open(dir.path()).expect("state");
+            // Long delay: still scheduled (not yet hidden) at restart.
+            let scheduled_config = test_config(1, 100, 100, 5);
+            state.record_if_selected("scheduled-tx", "aa", 0, &scheduled_config);
+            // Short delay, long duration: currently hidden at restart.
+            let hidden_config = test_config(1, 100, 1, 100);
+            state.record_if_selected("hidden-tx", "bb", 0, &hidden_config);
+        }
+
+        // Reopen (simulating a restart) while "hidden-tx" is inside its
+        // hidden window (hidden_at=1_000ms, restored_at=101_000ms) and
+        // "scheduled-tx" has not yet reached its hidden_at (100_000ms).
+        let state = TransientRpcState::open(dir.path()).expect("reopened state");
+        let now_ms = 50_000;
+        assert!(!state.is_masked("scheduled-tx", Lookup::GetRawTransaction, now_ms));
+        assert!(state.is_masked("hidden-tx", Lookup::GetRawTransaction, now_ms));
+        let hidden_set = state.hidden_for_mempool(now_ms);
+        assert!(hidden_set.contains("hidden-tx"));
+        assert!(!hidden_set.contains("scheduled-tx"));
+
+        // Resumed phases keep advancing normally past the restart.
+        assert!(state.is_masked("scheduled-tx", Lookup::GetRawTransaction, 100_500));
+        assert!(!state.is_masked("hidden-tx", Lookup::GetRawTransaction, 101_500));
+    }
+
     // -- HTTP layer ----------------------------------------------------------
 
     struct MockUpstream {
@@ -1490,12 +1528,8 @@ mod tests {
                 .iter()
                 .map(|call| match call.method.as_str() {
                     "sendrawtransaction" => {
-                        let raw = call
-                            .params
-                            .as_array()
-                            .and_then(|p| p.first())
-                            .and_then(|v| v.as_str());
-                        match raw {
+                        let raw = first_string_param("hexstring", &call.params);
+                        match raw.as_deref() {
                             Some("bad-hex") => {
                                 UpstreamOutcome::error(-26, "bad-txns-rejected".to_string())
                             }
@@ -1856,6 +1890,124 @@ mod tests {
             json_body(&entry_body)["error"]["message"],
             "Transaction not in mempool"
         );
+    }
+
+    #[tokio::test]
+    async fn object_params_are_recognized_for_selection_and_masking() {
+        // Bitcoin Core accepts JSON-RPC 2.0 named-object params in addition
+        // to the positional-array form; the endpoint must recognize both.
+        let fx = fixture(test_config(1, 100, 1, 5));
+        let (status, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({
+                    "method": "sendrawtransaction",
+                    "params": {"hexstring": "deadbeef", "maxfeerate": 0},
+                    "id": 1
+                }),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let txid = json_body(&body)["result"].as_str().unwrap().to_string();
+        assert_eq!(fx.state.len(), 1);
+
+        // Before the delay elapses: still visible through an object-param lookup.
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({
+                    "method": "getrawtransaction",
+                    "params": {"txid": txid, "verbose": false},
+                    "id": 2
+                }),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        assert_eq!(json_body(&body)["result"], "cafebabe");
+
+        // Advance into the hidden window: object-param lookups must be masked too.
+        fx.clock.set(1_000_000 + 2_000);
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({
+                    "method": "getrawtransaction",
+                    "params": {"txid": txid, "verbose": false},
+                    "id": 3
+                }),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        let body = json_body(&body);
+        assert_eq!(body["error"]["code"], -5);
+
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({
+                    "method": "getmempoolentry",
+                    "params": {"txid": txid},
+                    "id": 4
+                }),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        assert_eq!(
+            json_body(&body)["error"]["message"],
+            "Transaction not in mempool"
+        );
+    }
+
+    #[tokio::test]
+    async fn transaction_not_submitted_through_this_endpoint_is_never_masked() {
+        // A transaction visible on node1 through the spammer or direct RPC
+        // (never sent as sendrawtransaction through this endpoint) has no
+        // record here, so it must always forward node1's real answer.
+        let fx = fixture(test_config(1, 100, 0, 3600));
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({"method": "getrawtransaction", "params": ["spammer-txid"], "id": 1}),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        assert_eq!(json_body(&body)["result"], "cafebabe");
+
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({"method": "getmempoolentry", "params": ["spammer-txid"], "id": 2}),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        assert_eq!(json_body(&body)["result"]["vsize"], 200);
+
+        let (_, body) = send(
+            &fx.router,
+            post_json(
+                serde_json::json!({"method": "getrawmempool", "params": [false], "id": 3}),
+                Some(&auth_header()),
+            ),
+        )
+        .await;
+        let array: Vec<String> = json_body(&body)["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            array,
+            vec!["tx-visible".to_string(), "tx-hidden".to_string()]
+        );
+        assert_eq!(fx.state.len(), 0);
     }
 
     #[tokio::test]
