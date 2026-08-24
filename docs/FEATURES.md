@@ -100,6 +100,18 @@ to exercise block and transaction propagation without impairing RPC traffic.
 
 See [PARTITIONS.md](PARTITIONS.md#timed-latency-and-loss).
 
+### Transient transaction visibility
+
+Simulate a load-balanced, third-party Bitcoin RPC provider whose backend nodes briefly
+disagree: a transaction submitted through an opt-in second endpoint is accepted normally,
+then temporarily reported "not found" through configured lookups, then visible again on its
+own, without the application resubmitting it. Node1's real mempool, consensus, and mining
+never change. Disabled by default; only transactions submitted through the endpoint are ever
+affected, so the internal spammer and direct node RPC traffic are untouched by default.
+
+See [CONTROL_PLANE.md](CONTROL_PLANE.md#transient-rpc-opt-in-fault-injection) and
+[SETTINGS.md](SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection).
+
 ## Operating the simnet
 
 ### Declarative scenario orchestration

@@ -594,6 +594,44 @@ Node-level settings (`BTC_IMAGE`, host ports, `MIN_RELAY_TX_FEE`, ZMQ,
 `BLOCK_RESERVED_WEIGHT`, credentials, ...) are deliberately not control-plane-managed: they are
 not safe live retunes.
 
+### Transient transaction visibility (opt-in fault injection)
+
+Applications integrating against a third-party, load-balanced Bitcoin RPC provider
+sometimes see a transaction accepted, then briefly reported "not found" by a poll against a
+different backend node, then visible again -- without the application resubmitting it. This
+opt-in feature reproduces that behavior for transactions the application submits *through* a
+second, loopback-only JSON-RPC endpoint the control plane exposes. It authenticates with the
+same `BTC_RPC_USER`/`BTC_RPC_PASS` as node1 and forwards everything to node1; Bitcoin Core's
+real mempool, consensus, and mining are never touched, so restoration needs no rebroadcast.
+
+Eligibility is origin-based: only a transaction whose successful `sendrawtransaction` passed
+through this endpoint is ever tracked. The internal spammer and direct node1/node2/node3 RPC
+traffic are unaffected. Selection happens once per transaction id, from a stable hash of
+`TRANSIENT_TX_SEED` and the txid, so it is reproducible and independent of request order or
+duplicate submissions. A selected transaction follows a `visible -> hidden -> visible`
+lifecycle: `getrawtransaction` and `getmempoolentry` report it Core-compatibly absent, and
+`getrawmempool` (verbose or not) omits it, only for the methods listed in
+`TRANSIENT_TX_LOOKUPS` and only during the hidden interval.
+
+| Variable | Default | Description |
+|---|---|---|
+| `ENABLE_TRANSIENT_TX_VISIBILITY` | `false` | Boot-only. When `false`, the fault endpoint does not listen at all and node1 behavior is entirely unaffected. |
+| `TRANSIENT_RPC_PORT` | `18445` | Host port for the fault endpoint (bound to `127.0.0.1` only). |
+| `TRANSIENT_TX_PROBABILITY_PCT` | `100` | Percent chance (0-100) that an eligible transaction is selected. |
+| `TRANSIENT_TX_DELAY_SECS` | `1` | Seconds after acceptance before a selected transaction becomes hidden. `0` hides it immediately. |
+| `TRANSIENT_TX_DURATION_MIN_SECS` | `5` | Minimum seconds a selected transaction stays hidden. Must be `<=` the max. |
+| `TRANSIENT_TX_DURATION_MAX_SECS` | `5` | Maximum seconds a selected transaction stays hidden. `0` for both min and max means no observable hidden interval. |
+| `TRANSIENT_TX_SEED` | `0` | Integer seed for reproducible selection and duration across runs. |
+| `TRANSIENT_TX_LOOKUPS` | `getrawtransaction,getmempoolentry,getrawmempool` | Comma-separated subset of these three methods to mask while a transaction is hidden. |
+| `TRANSIENT_RPC_MAX_BODY_BYTES` | `1048576` | Boot-only request body size bound. |
+| `TRANSIENT_RPC_MAX_BATCH` | `100` | Boot-only JSON-RPC batch item count bound. |
+
+Selected-transaction lifecycle state (txid, retained raw hex, timestamps, and the lookup set
+in effect at selection time) persists under the control plane's narrow state volume and
+survives a restart: pending transitions resume and log once, and completed records prune
+after a bounded retention window. All settings above are boot-only; changing them requires a
+control-plane restart.
+
 ## Tools: electrs (profiles `electrs`, `mempool`, `all-tools`)
 
 | Variable | Default | Description |

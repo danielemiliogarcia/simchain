@@ -40,6 +40,10 @@ jq -e '
   and $control.volumes[0].source == "control-state"
   and ((($control.networks // {}) | keys) == ["btc-simnet-control"])
   and (($control.ports // []) | all(.host_ip == "127.0.0.1"))
+  # The opt-in transient-tx-visibility fault endpoint (18445) must stay
+  # loopback-only alongside the browser/API port (8080), same as every other
+  # control-plane port.
+  and (($control.ports // []) | map(.target) | sort == [8080, 18445])
   and (
     ($control.environment // {})
     | keys
