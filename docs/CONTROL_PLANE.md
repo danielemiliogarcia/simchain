@@ -166,7 +166,9 @@ select the transaction; a selected transaction becomes Core-compatibly "not foun
 visible again on its own -- exactly like a load-balanced provider whose backend nodes
 briefly disagree, without touching node1's real mempool, consensus, or mining. Transactions
 observed only on node1 directly, or submitted by the internal spammer, are never affected.
-See [SETTINGS.md](./SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection) for
+Lifecycle persistence is best-effort: a disk-write failure is logged, not fail-closed, since it
+must never block or fail the application's broadcast. See
+[SETTINGS.md](./SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection) for
 every setting and the full lifecycle.
 
 ```bash

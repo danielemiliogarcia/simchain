@@ -400,6 +400,12 @@ impl TransientRpcState {
         })
     }
 
+    /// Writes the current record set to disk. Callers treat failure as
+    /// non-fatal (log and continue): lifecycle persistence is best-effort by
+    /// design, since a disk-write failure must not block or fail an
+    /// application's broadcast, nor drop the in-memory selection decision
+    /// that already governs this process's masking behavior. Only a
+    /// restart racing a write failure can lose that decision's durability.
     fn persist(&self, records: &BTreeMap<String, TransientTxRecord>) -> anyhow::Result<()> {
         let persisted = PersistedState {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -444,6 +450,10 @@ impl TransientRpcState {
             restored_event_emitted: false,
         };
         records.insert(txid.to_string(), record);
+        // Persistence failure here is deliberately non-fatal: the caller's
+        // `sendrawtransaction` already succeeded upstream, and this
+        // in-memory selection still governs masking for the rest of this
+        // process's life regardless of whether the write below succeeds.
         if let Err(error) = self.persist(&records) {
             tracing::error!(
                 "failed to persist transient-rpc selection for a submitted transaction: {error}"
@@ -523,6 +533,10 @@ impl TransientRpcState {
         }
 
         if dirty {
+            // Same non-fatal treatment as `record_if_selected`: the
+            // in-memory phase transitions above already took effect, so a
+            // write failure only risks re-logging an already-emitted event
+            // after a restart, never incorrect masking in this process.
             if let Err(error) = self.persist(&records) {
                 tracing::error!("failed to persist transient-rpc sweep results: {error}");
             }
@@ -1421,6 +1435,47 @@ mod tests {
             handle.join().expect("thread");
         }
         assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn record_if_selected_survives_persist_failure() {
+        // Durability is explicitly best-effort here: a disk-write failure
+        // must not stop the in-memory selection from taking effect, since
+        // the upstream broadcast already succeeded by the time this runs.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = TransientRpcState::open(dir.path()).expect("state");
+        let subdir = dir.path().join("transient-rpc");
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o500)).expect("chmod");
+
+        let config = test_config(1, 100, 0, 5);
+        state.record_if_selected("tx1", "aa", 0, &config);
+
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).expect("restore chmod");
+
+        assert_eq!(state.len(), 1);
+        assert!(state.is_masked("tx1", Lookup::GetRawTransaction, 0));
+        assert!(!subdir.join("state.json").exists());
+    }
+
+    #[test]
+    fn sweep_survives_persist_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = TransientRpcState::open(dir.path()).expect("state");
+        let config = test_config(1, 100, 0, 0);
+        state.record_if_selected("tx1", "aa", 0, &config);
+
+        let subdir = dir.path().join("transient-rpc");
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o500)).expect("chmod");
+        let events = state.sweep(0);
+        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o700)).expect("restore chmod");
+
+        // The in-memory transition still fires exactly once even though the
+        // write recording it failed.
+        assert_eq!(events.hidden, vec!["tx1".to_string()]);
+        assert_eq!(events.restored, vec!["tx1".to_string()]);
+        let events_again = state.sweep(0);
+        assert!(events_again.hidden.is_empty());
+        assert!(events_again.restored.is_empty());
     }
 
     #[test]

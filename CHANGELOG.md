@@ -17,6 +17,8 @@ project does not yet follow a numbered release cadence.
   without resubmission. Node1's real mempool, consensus, and mining are never touched;
   only transactions submitted through the endpoint are ever affected. Recognizes both
   Bitcoin Core's positional-array and named-object JSON-RPC parameter forms for
-  `sendrawtransaction`, `getrawtransaction`, and `getmempoolentry`. See
+  `sendrawtransaction`, `getrawtransaction`, and `getmempoolentry`. Lifecycle persistence is
+  best-effort by design: a disk-write failure is logged and never fails the triggering RPC
+  call. See
   [docs/SETTINGS.md](./docs/SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection)
   and [docs/CONTROL_PLANE.md](./docs/CONTROL_PLANE.md#transient-rpc-opt-in-fault-injection).

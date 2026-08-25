@@ -627,10 +627,13 @@ lifecycle: `getrawtransaction` and `getmempoolentry` report it Core-compatibly a
 | `TRANSIENT_RPC_MAX_BATCH` | `100` | Boot-only JSON-RPC batch item count bound. |
 
 Selected-transaction lifecycle state (txid, retained raw hex, timestamps, and the lookup set
-in effect at selection time) persists under the control plane's narrow state volume and
-survives a restart: pending transitions resume and log once, and completed records prune
-after a bounded retention window. All settings above are boot-only; changing them requires a
-control-plane restart.
+in effect at selection time) persists under the control plane's narrow state volume: pending
+transitions resume and log once after a restart, and completed records prune after a bounded
+retention window. This persistence is best-effort: a disk-write failure is logged and does not
+fail the triggering RPC call, since the in-memory decision already governs masking for the
+rest of that process's life. Only a restart racing an unpersisted write can lose that specific
+decision's durability. All settings above are boot-only; changing them requires a control-plane
+restart.
 
 ## Tools: electrs (profiles `electrs`, `mempool`, `all-tools`)
 
