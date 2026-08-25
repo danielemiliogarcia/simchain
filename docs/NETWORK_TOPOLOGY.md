@@ -11,7 +11,9 @@ mesh on port 18444. Nodes, workers, and the control plane also join
 namespace-local agents share their node's two interfaces. This separation lets P2P
 links be partitioned or impaired without losing control access. The user talks to
 **node1** over RPC on `localhost:18443`; node2's RPC is also exposed on
-`localhost:28443`.
+`localhost:28443`. The control plane also exposes an opt-in, loopback-only Bitcoin
+JSON-RPC fault endpoint on `localhost:18445` (`ENABLE_TRANSIENT_TX_VISIBILITY`); see
+[FEATURES.md](FEATURES.md#transient-transaction-visibility).
 
 ## Nodes, workers, and the control plane
 
@@ -46,6 +48,7 @@ flowchart TB
 
     user ==>|"RPC localhost:18443"| n1
     user -->|"UI / API / MCP localhost:8090"| cp
+    user -.->|"opt-in fault RPC localhost:18445"| cp
     zmqc -.-|"ZMQ 28332-28336"| zmq1
     zmq1 -.-> n1
 

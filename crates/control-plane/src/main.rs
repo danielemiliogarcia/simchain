@@ -22,6 +22,7 @@ mod status;
 mod storage;
 #[cfg(test)]
 mod test_support;
+mod transient_rpc;
 
 use rand::RngCore;
 use simchain_common::config::CommonConfig;
@@ -165,6 +166,33 @@ async fn main() -> anyhow::Result<()> {
 
     status::spawn_sampler(app.clone());
     reconcile::spawn(app.clone());
+
+    let transient_rpc_config = transient_rpc::TransientRpcConfig::from_process_env()?;
+    if transient_rpc_config.enabled {
+        let common = simchain_common::config::CommonConfig::global();
+        let transient_state = Arc::new(transient_rpc::TransientRpcState::open(&config.state_dir)?);
+        let transient_clock: Arc<dyn transient_rpc::Clock> = Arc::new(transient_rpc::SystemClock);
+        transient_rpc::spawn_sweeper(transient_state.clone(), transient_clock.clone());
+        let transient_upstream: Arc<dyn transient_rpc::Upstream> =
+            Arc::new(transient_rpc::RpcUpstream::new(&config.node1_url)?);
+        let transient_listen_addr = transient_rpc_config.listen_addr;
+        let transient_ctx = Arc::new(transient_rpc::TransientRpcContext::new(
+            transient_rpc_config,
+            transient_state,
+            transient_upstream,
+            transient_clock,
+            &common.rpc_user,
+            &common.rpc_pass,
+        ));
+        let transient_router = transient_rpc::router(transient_ctx);
+        let transient_listener = tokio::net::TcpListener::bind(transient_listen_addr).await?;
+        tracing::info!("transient-rpc fault endpoint listening on {transient_listen_addr}");
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(transient_listener, transient_router).await {
+                tracing::error!("transient-rpc listener exited: {error}");
+            }
+        });
+    }
 
     let router = api::router(app);
     let listener = tokio::net::TcpListener::bind(config.listen_addr).await?;

@@ -155,6 +155,34 @@ claude mcp add --transport http simchain-control-plane \
 For setup guidance, example prompts, and browser/auth troubleshooting, see
 [MCP.md](MCP.md).
 
+## Transient RPC (opt-in fault injection)
+
+Set `ENABLE_TRANSIENT_TX_VISIBILITY=true` to publish a second, loopback-only Bitcoin
+JSON-RPC endpoint on `TRANSIENT_RPC_PORT` (default `18445`), authenticated with the same
+`BTC_RPC_USER`/`BTC_RPC_PASS` as node1. It forwards every call to node1. On a successful
+`sendrawtransaction` received *through this endpoint*, it makes one seeded decision to
+select the transaction; a selected transaction becomes Core-compatibly "not found" through
+`getrawtransaction`/`getmempoolentry` and disappears from `getrawmempool`, then becomes
+visible again on its own -- exactly like a load-balanced provider whose backend nodes
+briefly disagree, without touching node1's real mempool, consensus, or mining. Transactions
+observed only on node1 directly, or submitted by the internal spammer, are never affected.
+Lifecycle persistence is best-effort: a disk-write failure is logged, not fail-closed, since it
+must never block or fail the application's broadcast. See
+[SETTINGS.md](./SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection) for
+every setting and the full lifecycle.
+
+```bash
+auth="foo:rpcpassword" # BTC_RPC_USER:BTC_RPC_PASS
+
+curl -s -u "$auth" localhost:18445 \
+  -H "Content-Type: application/json" \
+  -d '{"method":"sendrawtransaction","params":["<raw-tx-hex>"],"id":1}'
+
+curl -s -u "$auth" localhost:18445 \
+  -H "Content-Type: application/json" \
+  -d '{"method":"getrawtransaction","params":["<txid>"],"id":2}'
+```
+
 ## CLI
 
 `simchainctl` is a thin first-party HTTP client over the same control-plane API and

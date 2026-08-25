@@ -55,6 +55,33 @@ node2 -- with:
 The companion `./scripts/check-node1-rpc-policy.sh` asserts the rendered allowlist
 statically and needs no running stack.
 
+## Transient transaction visibility
+
+Enable the opt-in fault endpoint, recreate the control plane, then broadcast through it
+instead of node1 directly:
+
+```bash
+echo "ENABLE_TRANSIENT_TX_VISIBILITY=true" >>.env
+echo "TRANSIENT_TX_DELAY_SECS=1" >>.env
+echo "TRANSIENT_TX_DURATION_MIN_SECS=5" >>.env
+echo "TRANSIENT_TX_DURATION_MAX_SECS=5" >>.env
+docker compose up -d --force-recreate btc-simnet-control-plane
+
+raw_hex="<signed raw transaction hex>"
+txid="$(curl -sS --user foo:rpcpassword \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sendrawtransaction\",\"params\":[\"$raw_hex\"]}" \
+  http://127.0.0.1:18445/ | jq -r .result)"
+
+# Visible immediately after the configured delay elapses, hidden during the
+# configured duration, then visible again -- with no resubmission.
+curl -sS --user foo:rpcpassword \
+  --data-binary "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"getrawtransaction\",\"params\":[\"$txid\"]}" \
+  http://127.0.0.1:18445/
+```
+
+See [CONTROL_PLANE.md](CONTROL_PLANE.md#transient-rpc-opt-in-fault-injection) and
+[SETTINGS.md](SETTINGS.md#transient-transaction-visibility-opt-in-fault-injection).
+
 ## Declarative scenarios
 
 Start the simnet plus its single control plane, then upload a scenario. The server waits

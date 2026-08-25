@@ -487,6 +487,10 @@ services:
       - control-state:/var/lib/simchain-control
     ports:
       - "127.0.0.1:${CONTROL_PLANE_PORT:-8090}:8080"
+      # Opt-in transient-tx-visibility fault endpoint (see ENABLE_TRANSIENT_TX_VISIBILITY
+      # below). Always published on loopback; nothing listens here unless the
+      # feature is enabled, so an unused mapping is harmless.
+      - "127.0.0.1:${TRANSIENT_RPC_PORT:-18445}:18445"
     # The network agents are deliberately absent here: under `minimal-api` they
     # do not exist at all, and the control plane must still boot. It treats an
     # unreachable agent as a reported component state rather than a startup
@@ -553,6 +557,18 @@ services:
       # Internal health wiring: the dashboard compares electrs's indexed tip
       # with node1 instead of treating a reachable frontend as synchronized.
       - ELECTRS_HTTP_INTERNAL_URL=http://electrs:3000
+      # Opt-in transient-tx-visibility fault endpoint. Disabled by default; see
+      # docs/SETTINGS.md#simchain-control-plane for every setting.
+      - ENABLE_TRANSIENT_TX_VISIBILITY=${ENABLE_TRANSIENT_TX_VISIBILITY:-false}
+      - TRANSIENT_RPC_LISTEN_ADDR=0.0.0.0:18445
+      - TRANSIENT_TX_PROBABILITY_PCT=${TRANSIENT_TX_PROBABILITY_PCT:-100}
+      - TRANSIENT_TX_DELAY_SECS=${TRANSIENT_TX_DELAY_SECS:-1}
+      - TRANSIENT_TX_DURATION_MIN_SECS=${TRANSIENT_TX_DURATION_MIN_SECS:-5}
+      - TRANSIENT_TX_DURATION_MAX_SECS=${TRANSIENT_TX_DURATION_MAX_SECS:-5}
+      - TRANSIENT_TX_SEED=${TRANSIENT_TX_SEED:-0}
+      - TRANSIENT_TX_LOOKUPS=${TRANSIENT_TX_LOOKUPS:-getrawtransaction,getmempoolentry,getrawmempool}
+      - TRANSIENT_RPC_MAX_BODY_BYTES=${TRANSIENT_RPC_MAX_BODY_BYTES:-1048576}
+      - TRANSIENT_RPC_MAX_BATCH=${TRANSIENT_RPC_MAX_BATCH:-100}
 
   # ---------------------------------------------------------------------------
   # Tools: electrs (profiles: electrs, mempool, all-tools)

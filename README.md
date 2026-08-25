@@ -135,6 +135,7 @@ mainnet network behavior.
 - **Network splits**
 - **Organic reorgs**
 - **P2P link degradation**
+- **Transient transaction visibility**
 - **Declarative scenario orchestration**
 - **Built-in regtest faucet**
 - **Reusable chain snapshots**
@@ -156,7 +157,8 @@ mesh on port 18444. Nodes, workers, and the control plane also join
 namespace-local agents share their node's two interfaces. This separation lets P2P
 links be partitioned or impaired without losing control access. The user talks to
 **node1** over RPC on `localhost:18443`; node2's RPC is also exposed on
-`localhost:28443`.
+`localhost:28443`. The control plane also exposes an opt-in, loopback-only fault-injection
+RPC endpoint on `localhost:18445` (`ENABLE_TRANSIENT_TX_VISIBILITY`).
 
 ```mermaid
 flowchart TB
@@ -169,6 +171,7 @@ flowchart TB
     host ==>|"Bitcoin RPC :18443 and :28443"| mesh
     host -.->|"ZMQ 28332-28336, 38332-38336"| mesh
     host -->|"dashboard / API / MCP :8090"| control
+    host -.->|"opt-in fault RPC :18445"| control
     host -->|"explorer :1080, Electrum :60001"| tools
 
     control -->|"Bitcoin RPC jobs"| mesh
